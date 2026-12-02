@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Data to Beads</title
+  ><style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      font: 15px system-ui;
+      background: #f5f3ee;
+      color: #263c34;
+      margin: 0;
+    }
+    header {
+      padding: 30px 5%;
+      border-bottom: 1px solid #d6d7cc;
+    }
+    h1 {
+      margin: 0;
+      font-size: 32px;
+    }
+    main {
+      display: grid;
+      grid-template-columns: minmax(250px, 340px) minmax(0, 1fr);
+      gap: 24px;
+      padding: 24px 5%;
+    }
+    section {
+      min-width: 0;
+      background: white;
+      border: 1px solid #dddcd3;
+      border-radius: 12px;
+      padding: 20px;
+    }
+    label {
+      display: block;
+      margin: 12px 0 4px;
+      font-weight: 600;
+    }
+    input,
+    select,
+    button {
+      font: inherit;
+      padding: 8px;
+      border: 1px solid #c8cdc4;
+      border-radius: 6px;
+      width: 100%;
+    }
+    button {
+      background: #315c49;
+      color: white;
+      cursor: pointer;
+      margin-top: 10px;
+    }
+    small {
+      color: #65716a;
+    }
+    #preview {
+      overflow: auto;
+      text-align: center;
+    }
+    #preview svg {
+      max-width: none;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }
+    #legend div {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 7px 0;
+    }
+    .swatch {
+      width: 16px;
+      height: 16px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+    #status {
+      white-space: pre-wrap;
+    }
+    @media (max-width: 700px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+  <header>
+    <h1>Data to Beads Simulator</h1>
+    <p>
+      From Temperature Data to Beaded Bracelets
+      <a
+        href="https://data.cityofnewyork.us/dataset/Hyperlocal-Temperature-Monitoring/qdq3-9eqn/about_data"
+        >Link to dataset</a
+      >
+    </p>
+  </header>
+  <main>
+    <section>
+      <h2>Configure</h2>
+      <label for="preset">Neighborhood dataset</label
+      ><select id="preset">
+        <option value="">Choose a dataset</option>
+        <option value="brooklyn-nta-BK81-2019.csv">
+          Brooklyn · BK81 · Bk-BR_12
+        </option>
+        <option value="brooklyn-nta-bk99-2019.csv">
+          Brooklyn · BK99 · Bk-EF_21
+        </option>
+        <option value="bronx-nta-bx27-2019.csv">Bronx · BX27 · Bx-HP_32</option>
+        <option value="manhattan-nta-mn11-2019.csv">
+          Manhattan · MN11 · M-CH_12
+        </option>
+        <option value="queens-nta-qn33-2019.csv">
+          Queens · QN31 · Q-CH_25
+        </option>
+        <option value="custom">Upload your own CSV</option>
+      </select>
+      <div id="customUpload" hidden>
+        <label for="file">CSV dataset</label
+        ><input id="file" type="file" accept=".csv" />
+      </div>
+      <label>Visualization</label
+      ><select id="mode">
+        <option value="heat">Temperature heatmap</option>
+        <option value="range">Daily temperature range</option>
+        <option value="duration">Heat duration (≥86°F)</option>
+        <option value="distribution">
+          Two-dimensional distribution
+        </option></select
+      ><label>Rows</label
+      ><input id="rows" type="number" min="1" max="200" value="80" /><label
+        >Beads across</label
+      ><input id="cols" type="number" min="1" max="60" value="8" /><label
+        >Date handling</label
+      ><select id="dateMode">
+        <option value="daily">One day per row (first N days)</option>
+        <option value="span">Fit entire date range into rows</option></select
+      ><button id="generate">Generate pattern</button>
+      <p id="status" role="status"></p>
+      <small
+        >Day, Hour and AirTemp are detected automatically. Use one sensor per
+        CSV. Gray beads indicate missing data.</small
+      >
+    </section>
+    <section>
+      <h2>Weaving pattern</h2>
+      <div id="preview">
+        <p>
+          Choose a neighborhood dataset or upload a CSV to generate a weaving
+          pattern.
+        </p>
+      </div>
+      <h3>Bead inventory</h3>
+      <div id="legend"></div>
+      <button id="pngout">Export PNG</button>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let rowDateLabels = [],
+      rowLabelHeader = "Date";
+    let csvBaseName = "bead-pattern";
+    let source = [],
+      records = [],
+      headers = [],
+      grid = [],
+      legend = {},
+      svg = "";
+    const bg = "#eee5d3",
+      palette = [
+        "#355b43",
+        "#c28a47",
+        "#527e87",
+        "#a95d50",
+        "#8c729f",
+        "#77954c",
+        "#ce9ba6",
+        "#77716a",
+      ],
+      seq = ["#d9e7df", "#a6c9b8", "#71a68e", "#47816c", "#245443"];
+    function parse(s) {
+      let rows = [],
+        row = [],
+        v = "",
+        q = false;
+      for (let i = 0; i < s.length; i++) {
+        let c = s[i];
+        if (c === '"') {
+          if (q && s[i + 1] === '"') {
+            v += '"';
+            i++;
+          } else q = !q;
+        } else if (c === "," && !q) {
+          row.push(v);
+          v = "";
+        } else if ((c === "\n" || c === "\r") && !q) {
+          if (c === "\r" && s[i + 1] === "\n") i++;
+          row.push(v);
+          if (row.some(Boolean)) rows.push(row);
+          row = [];
+          v = "";
+        } else v += c;
+      }
+      row.push(v);
+      if (row.some(Boolean)) rows.push(row);
+      return rows;
+    }
+    const num = (v) =>
+      v !== undefined && String(v).trim() !== "" && Number.isFinite(Number(v));
+    const esc = (s) =>
+      String(s).replace(
+        /[&<>"']/g,
+        (c) =>
+          ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&apos;",
+          })[c],
+      );
+    function fail(msg) {
+      source = [];
+      grid = [];
+      svg = "";
+      $("status").textContent = msg;
+      $("preview").innerHTML = "";
+      $("legend").innerHTML = "";
+    }
+    function load(s) {
+      let a = parse(s.replace(/^\uFEFF/, ""));
+      headers = a.shift() || [];
+      if (!["Day", "Hour", "AirTemp"].every((h) => headers.includes(h)))
+        return fail(
+          "This CSV must contain Day, Hour and AirTemp. A coordinate-only location list cannot generate temperature patterns.",
+        );
+      source = a.map((r) =>
+        Object.fromEntries(headers.map((h, i) => [h, r[i] ?? ""])),
+      );
+      if (
+        new Set(
+          source.map(
+            (d) => d["Sensor.ID"] || [d.Latitude, d.Longitude].join(","),
+          ),
+        ).size > 1
+      )
+        return fail("Please upload a CSV for one sensor location.");
+      generate();
+    }
+    let requestId = 0;
+    $("preset").onchange = async () => {
+      const id = ++requestId,
+        name = $("preset").value;
+      $("customUpload").hidden = name !== "custom";
+      $("file").value = "";
+      fail(
+        name === "custom"
+          ? "Choose your CSV file."
+          : name
+            ? "Loading dataset…"
+            : "Choose a dataset.",
+      );
+      if (!name || name === "custom") return;
+      try {
+        const url = new URL(
+          "./data/" + encodeURIComponent(name),
+          window.location.href,
+        );
+        const response = await fetch(url);
+        if (!response.ok) throw Error("HTTP " + response.status);
+        const content = await response.text();
+        if (id !== requestId) return;
+        csvBaseName = name.replace(/\.csv$/i, "");
+        load(content);
+      } catch (e) {
+        if (id === requestId)
+          fail(
+            "Could not load " +
+              name +
+              "\nExpected URL: " +
+              new URL(
+                "./data/" + encodeURIComponent(name),
+                window.location.href,
+              ).href +
+              "\n" +
+              e.message +
+              "\nCheck filename capitalization and the data folder. Use a local web server or GitHub Pages.",
+          );
+      }
+    };
+    $("file").onchange = async (e) => {
+      const id = ++requestId,
+        file = e.target.files[0];
+      if (file) {
+        try {
+          const content = await file.text();
+          if (id !== requestId) return;
+          csvBaseName = file.name.replace(/\.csv$/i, "") || "bead-pattern";
+          load(content);
+        } catch (e) {
+          if (id === requestId) fail("Could not read CSV.");
+        }
+      }
+    };
+    const dateNum = (v) => {
+      if (!v) return NaN;
+      let m = String(v).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      if (m) return Date.UTC(+m[3], +m[1] - 1, +m[2]) / 86400000;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return Date.parse(v) / 86400000;
+      return NaN;
+    };
+    function generate() {
+      if (!source.length) return;
+      let R = Math.max(1, Math.min(200, Math.floor(+$("rows").value) || 80)),
+        C = Math.max(1, Math.min(60, Math.floor(+$("cols").value) || 8)),
+        m = $("mode").value;
+      $("dateMode").disabled = m === "distribution";
+      let dated = source
+        .map((d) => ({ ...d, date: dateNum(d.Day) }))
+        .filter((d) => Number.isFinite(d.date));
+      if (!dated.length) return fail("No valid dates.");
+      let start = Math.min(...dated.map((d) => d.date)),
+        last = Math.max(...dated.map((d) => d.date)),
+        daily = m !== "distribution" && $("dateMode").value === "daily",
+        end = daily ? start + R - 1 : last,
+        span = end - start + 1;
+      let missing = "#d9d9d9",
+        neutral = "#eee5d3",
+        colors = ["#355c9a", "#5fa8d3", "#e5c44a", "#e78b3c", "#c7442e"];
+      legend = { [missing]: "Missing data", [neutral]: "Background" };
+      let labels = [
+        "Below 68°F",
+        "68 to <74°F",
+        "74 to <80°F",
+        "80 to <86°F",
+        "86°F and above",
+      ];
+      colors.forEach((c, i) => (legend[c] = labels[i]));
+      let color = (v) =>
+        colors[v < 68 ? 0 : v < 74 ? 1 : v < 80 ? 2 : v < 86 ? 3 : 4];
+      let bins = Array.from({ length: R }, () =>
+          Array.from({ length: C }, () => []),
+        ),
+        days = Array.from({ length: R }, () => []);
+      let valid = dated.filter(
+        (d) =>
+          d.date >= start &&
+          d.date <= end &&
+          num(d.Hour) &&
+          +d.Hour >= 0 &&
+          +d.Hour < 24 &&
+          num(d.AirTemp),
+      );
+      let temps = valid.map((d) => +d.AirTemp),
+        low = temps.length
+          ? Math.floor(temps.reduce((a, b) => Math.min(a, b), Infinity))
+          : 0,
+        high = temps.length
+          ? Math.ceil(temps.reduce((a, b) => Math.max(a, b), -Infinity))
+          : 1;
+      if (high <= low) high = low + 1;
+      const f = (n) => Number(n.toFixed(2));
+      valid.forEach((d) => {
+        let r = daily
+            ? d.date - start
+            : Math.floor(((d.date - start) * R) / span),
+          c = Math.floor((+d.Hour * C) / 24);
+        bins[r][c].push(+d.AirTemp);
+        days[r].push(+d.AirTemp);
+      });
+      grid = bins.map((row, r) => {
+        if (m === "heat")
+          return row.map((a) =>
+            a.length ? color(a.reduce((s, v) => s + v, 0) / a.length) : missing,
+          );
+        let a = days[r];
+        if (!a.length) return Array(C).fill(missing);
+        if (m === "duration") {
+          let n = Math.round((C * a.filter((v) => v >= 86).length) / a.length);
+          legend[colors[4]] = "Share of recorded hours ≥86°F";
+          return Array.from({ length: C }, (_, i) =>
+            i < n ? colors[4] : neutral,
+          );
+        }
+        let pos = (v) =>
+          Math.max(
+            0,
+            Math.min(C - 1, Math.floor(((v - low) / (high - low)) * C)),
+          );
+        let lo = pos(Math.min(...a)),
+          hi = pos(Math.max(...a));
+        legend[colors[0]] = "Minimum";
+        legend[colors[4]] = "Maximum";
+        legend[colors[2]] = "Range";
+        legend[colors[3]] = "Minimum and maximum in same bin";
+        return Array.from({ length: C }, (_, i) =>
+          i === lo && i === hi
+            ? colors[3]
+            : i === lo
+              ? colors[0]
+              : i === hi
+                ? colors[4]
+                : i > lo && i < hi
+                  ? colors[2]
+                  : neutral,
+        );
+      });
+      let fmt = (v) => new Date(v * 86400000).toISOString().slice(0, 10);
+      $("status").textContent =
+        `${source[0]["Sensor.ID"] || "Sensor"} · ${source[0].ntacode || ""}\n${fmt(start)} to ${fmt(end)} · ${valid.length} valid readings\n${R} rows × ${C} beads. ${m === "heat" ? "Mean temperature by time bin." : m === "duration" ? "Share of available readings at or above 86°F." : `Minimum–maximum on a data-derived ${low}–${high}°F scale.`} ${daily ? "One day per row." : "Entire date range grouped into rows."}`;
+      let rowDates = Array.from({ length: R }, (_, r) => {
+        let a = daily ? start + r : start + Math.ceil((r * span) / R),
+          b = daily ? a : start + Math.ceil(((r + 1) * span) / R) - 1;
+        return b < a
+          ? "No assigned date"
+          : a === b
+            ? fmt(a)
+            : fmt(a) + " – " + fmt(b);
+      });
+      rowDateLabels = rowDates;
+      rowLabelHeader = "Date";
+      if (m === "distribution") {
+        // Data-derived temperature domain and fixed time domain; percentages use all valid readings in each time column.
+        const step = (high - low) / R;
+        const counts = Array.from({ length: R }, () => Array(C).fill(0)),
+          totals = Array(C).fill(0);
+        let outside = 0;
+        for (const d of valid) {
+          const t = +d.AirTemp,
+            c = Math.floor((+d.Hour * C) / 24);
+          if (t < low || t > high) {
+            outside++;
+            continue;
+          }
+          const r = R - 1 - Math.min(R - 1, Math.floor((t - low) / step));
+          counts[r][c]++;
+          totals[c]++;
+        }
+        const shades = ["#eee5d3", "#b8d8c8", "#71a68e", "#245443"];
+        const frequencies = counts
+          .flatMap((row) =>
+            row.map((n, c) => (totals[c] ? (100 * n) / totals[c] : 0)),
+          )
+          .filter((p) => p > 0)
+          .sort((a, b) => a - b);
+        const quantile = (q) => {
+          if (!frequencies.length) return 0;
+          const i = (frequencies.length - 1) * q,
+            j = Math.floor(i);
+          return (
+            frequencies[j] +
+            (frequencies[Math.ceil(i)] - frequencies[j]) * (i - j)
+          );
+        };
+        const q1 = quantile(1 / 3),
+          q2 = quantile(2 / 3),
+          pct = (p) => Number(p.toFixed(4)) + "%";
+        legend = {
+          [missing]: "No readings in time bin",
+          [shades[0]]: "0% — Never observed",
+          [shades[1]]: `>0 to ≤${pct(q1)} — Low`,
+          [shades[2]]: `>${pct(q1)} to ≤${pct(q2)} — Medium`,
+          [shades[3]]: `>${pct(q2)} — High`,
+        };
+        grid = counts.map((row) =>
+          row.map((n, c) => {
+            if (!totals[c]) return missing;
+            const p = (100 * n) / totals[c];
+            return shades[p === 0 ? 0 : p <= q1 ? 1 : p <= q2 ? 2 : 3];
+          }),
+        );
+        rowDates = Array.from(
+          { length: R },
+          (_, r) =>
+            `${f(high - (r + 1) * step)}–${r === 0 ? "" : "<"}${f(high - r * step)} °F`,
+        );
+        rowDateLabels = rowDates;
+        rowLabelHeader = "Temperature interval";
+        $("status").textContent =
+          `${source[0]["Sensor.ID"] || "Sensor"} · ${source[0].ntacode || ""}\n${fmt(start)} to ${fmt(end)} · ${valid.length - outside} included readings\n${R} rows × ${C} beads. Rows: temperature intervals, hottest at top (${low}–${high}°F). Columns: equal time bins from midnight to midnight. Color: percentage of readings within each time column. Nonzero frequency thresholds adapt to this dataset (33rd and 67th percentiles); equal frequencies retain the same color. ${outside} readings outside the temperature scale excluded. Dates are summarized, not shown individually.`;
+      }
+      let w = Math.max(280, C * 16 + 245),
+        h = R * 16 + 100;
+      svg =
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}"><rect width="100%" height="100%" fill="white"/>` +
+        grid
+          .map(
+            (row, r) =>
+              row
+                .map(
+                  (c, i) =>
+                    `<rect x="${35 + i * 16}" y="${10 + r * 16}" width="15" height="15" rx="2" fill="${c}" stroke="#777" stroke-opacity=".15"/>`,
+                )
+                .join("") +
+              `<text x="${43 + C * 16}" y="${21 + r * 16}" font-family="system-ui,sans-serif" font-size="10" fill="#52635b">${esc(rowDates[r])}</text>` +
+              (r % 5 === 0 || r === R - 1
+                ? `<text x="28" y="${21 + r * 16}" font-size="10" text-anchor="end">${r + 1}</text>`
+                : ""),
+          )
+          .join("") +
+        Array.from({ length: C + 1 }, (_, c) => {
+          if (C > 12 && c !== C && c % Math.ceil(C / 8) !== 0) return "";
+          let v =
+            m === "range"
+              ? f(low + ((high - low) * c) / C)
+              : m === "duration"
+                ? f((100 * c) / C) + "%"
+                : `${String(Math.floor((1440 * c) / C / 60)).padStart(2, "0")}:${String(Math.floor((1440 * c) / C) % 60).padStart(2, "0")}`;
+          return `<text transform="translate(${35 + c * 16},${R * 16 + 15}) rotate(60)" font-size="9">${v}</text>`;
+        }).join("") +
+        `<text x="${35 + C * 8}" y="${R * 16 + 83}" text-anchor="middle" font-size="11" font-family="system-ui">${m === "range" ? "Temperature (°F)" : m === "duration" ? "Share of recorded hours (%)" : "Time of day (24-hour)"}</text>` +
+        "</svg>";
+      $("preview").innerHTML = svg;
+      let counts = {};
+      grid.flat().forEach((c) => (counts[c] = (counts[c] || 0) + 1));
+      $("legend").innerHTML =
+        (m === "distribution"
+          ? Object.keys(legend)
+              .filter((c) => c !== missing || counts[c])
+              .map((c) => [c, counts[c] || 0])
+          : Object.entries(counts)
+        )
+          .map(
+            ([c, n]) =>
+              `<div><span class="swatch" style="background:${c}"></span>${esc(legend[c])}: ${n} beads (${((100 * n) / (R * C)).toFixed(1)}%)</div>`,
+          )
+          .join("") + `<p><b>Total: ${R * C} beads (100%)</b></p>`;
+    }
+    $("generate").onclick = generate;
+    for (let id of ["mode", "rows", "cols", "dateMode"])
+      $(id).onchange = generate;
+    $("pngout").onclick = async () => {
+      if (!grid.length || !svg) return;
+      const exportName =
+        csvBaseName +
+        "-" +
+        {
+          heat: "temperature-heatmap",
+          range: "daily-temperature-range",
+          duration: "heat-duration",
+          distribution: "2d-distribution",
+        }[$("mode").value] +
+        ".png";
+      const button = $("pngout");
+      button.disabled = true;
+      const url = URL.createObjectURL(
+        new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
+      );
+      try {
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = url;
+        });
+        const canvas = document.createElement("canvas");
+        const scale = 3;
+        canvas.width = img.naturalWidth * scale;
+        canvas.height = img.naturalHeight * scale;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "white";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise((resolve) =>
+          canvas.toBlob(resolve, "image/png"),
+        );
+        if (!blob) throw new Error("PNG encoding failed");
+        const downloadUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = downloadUrl;
+        a.download = exportName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      } catch (e) {
+        $("status").textContent = "Could not export PNG. Please try again.";
+      } finally {
+        URL.revokeObjectURL(url);
+        button.disabled = false;
+      }
+    };
+  </script>
+</html>
